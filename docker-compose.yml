@@ -1,4 +1,3 @@
-
 # e.g. ~/cloudflared/docker-compose.yml  (its own project)
 services:
   cloudflared:
@@ -9,4 +8,4 @@ services:
     env_file:
       - variables.env
     # the command will read the TUNNEL_TOKEN from the environment file and don't need to add ${TUNNEL_TOKEN} explicitly. 
-    command: tunnel --no-autoupdate run
+    command: tunnel --no-autoupdate --protocol http2 run 

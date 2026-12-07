@@ -37,6 +37,30 @@ Local development is the exception: when you run an app directly (not behind the
 
 The `cloudflared` service runs with `network_mode: host`. This is deliberate: it removes the Docker bridge NAT hop between the connector and the host, which otherwise causes intermittent timeouts (HTTP 522) when the connector reaches a host-published port. With host networking, `localhost:<port>` inside the connector is the host's published port.
 
+### Tunnel protocol: HTTP/2 over TCP, not QUIC over UDP
+
+The connector is pinned to **HTTP/2** with `--protocol http2` (see `docker-compose.yml`). This was a deliberate fix for the tunnel dropping on cellular internet. If you remove the flag, cloudflared falls back to its default, QUIC, and the drops return.
+
+```yaml docker-compose.yml
+    command: tunnel --no-autoupdate --protocol http2 run
+```
+
+#### Why QUIC (UDP) drops on cellular internet
+
+By default, cloudflared uses **QUIC**, a modern protocol built on **UDP** (User Datagram Protocol).
+
+- **Connectionless by design.** UDP does not maintain a formal, stateful "open/closed" handshake like TCP does. It just sends packets out.
+- **Aggressive cellular NAT timeouts.** Because cellular networks (like T-Mobile or Verizon 5G Home Internet) manage millions of devices sharing limited public IP addresses through CGNAT, their routers aggressively clean up inactive connections to save memory. For UDP traffic, cellular gateways typically drop the translation mapping after just **30 to 60 seconds** of silence.
+- **What happened to the tunnel.** When no one was actively loading the web apps or Portainer, the QUIC tunnel went quiet. The cellular gateway silently deleted the UDP mapping. When Cloudflare tried to send a keep-alive packet a few seconds later, the gateway dropped it, triggering the `no recent network activity` timeout errors in the logs.
+
+#### How HTTP/2 (TCP) fixes it
+
+Adding `--protocol http2` forces cloudflared to wrap its tunnel traffic inside **HTTP/2**, which runs over **TCP** (Transmission Control Protocol).
+
+- **Stateful connections.** TCP establishes a formal session that cellular gateways recognize and track differently from UDP.
+- **Longer NAT lifetimes and keep-alives.** Cellular routers hold TCP session tables open much longer (often **15 to 30+ minutes** of inactivity), and TCP/HTTP/2 sends lightweight heartbeat frames that cleanly reset the cellular timer before the gateway ever considers the connection dead.
+- **No noticeable speed penalty.** While QUIC is slightly faster on unstable mobile links when switching cell towers, the OptiPlex sits stationary at home, so HTTP/2 gives identical real-world speed with rock-solid stability.
+
 ## Public hostnames
 
 Hostnames and their origin services are configured on the tunnel (Cloudflare Zero Trust > Networks > Tunnels > `gp-signage` > Public Hostnames). The connector receives this configuration remotely; it is not stored in this project.
@@ -125,6 +149,7 @@ Each should return a `200` (Portainer may redirect to a Cloudflare Access login 
 | Container `Restarting (0)` and logs show cloudflared help text | Token empty or `--token` passed with no value | Use `env_file` and `command: tunnel --no-autoupdate run` (no inline `--token`); confirm `TUNNEL_TOKEN` is set |
 | Logs show `Unauthorized` / register errors | Token wrong, stale, or rotated | Copy the current token from the tunnel page into `variables.env`, then `--force-recreate` |
 | HTTP 522 (connection timed out) for a hostname | Connector cannot reach the origin | Ensure `network_mode: host` and the ingress origin is `http://localhost:<port>` for that service |
+| Tunnel drops when idle; logs show `no recent network activity` or `timeout: no recent network activity` | On cellular/CGNAT internet the UDP NAT mapping for the default QUIC transport expires after ~30-60s of silence | Run with `--protocol http2` (TCP) as set in `docker-compose.yml`; see [Tunnel protocol](#tunnel-protocol-http2-over-tcp-not-quic-over-udp) |
 | 502 for `portainer.giangmichaelphan.com` | Self-signed cert not trusted | Set `No TLS Verify = ON` on that route only |
 | All hostnames fail at once | Connector is not running/registered | Check `docker logs cloudflared`; fix the token; ensure exactly one `cloudflared` container exists |
 | Duplicate/intermittent failures | More than one connector registered for the tunnel | Keep a single `cloudflared` container; remove any others (`docker ps -a | grep cloudflared`) |
@@ -135,4 +160,5 @@ Each should return a `200` (Portainer may redirect to a Cloudflare Access login 
 - The connector configuration (hostnames and origins) lives in Cloudflare, not here. To change routing, edit the tunnel's public hostnames in the dashboard; the connector picks up the change remotely.
 - **Origins should serve HTTP.** Cloudflare handles public HTTPS, so applications behind the tunnel do not need to listen on `443` or present a certificate. Point the ingress at the app's HTTP port (`http://localhost:<port>`). Keep a development certificate only for running apps locally outside the tunnel (`dotnet dev-certs https`).
 - Because every public hostname resolves to the tunnel and nothing points at the server's public IP, **dynamic DNS and inbound router port forwards are not required**. The connector tolerates public IP changes on its own.
+- **The connector runs HTTP/2 over TCP, not QUIC over UDP.** `--protocol http2` is required on cellular internet (CGNAT), where UDP NAT mappings expire after ~30-60s of idle and silently break a quiet QUIC tunnel. Keep the flag; QUIC only helps on unstable mobile links that change cell towers, which does not apply to a stationary host. See [Tunnel protocol](#tunnel-protocol-http2-over-tcp-not-quic-over-udp).
 - The connector's token is the only secret in this project. Keep `variables.env` out of source control and rotate the token if it is ever exposed.
