@@ -4,6 +4,10 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: cloudflared
     restart: always
+    # host networking: removes the Docker bridge NAT hop between the connector
+    # and the host, so origins at localhost:<port> are reachable and the
+    # outbound TCP/7844 leg to every Cloudflare edge region is not mangled by
+    # the bridge NAT (bridge mode caused region2 :7844 i/o timeouts).
     network_mode: host
     env_file:
       - variables.env
